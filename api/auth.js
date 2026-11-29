@@ -1,4 +1,5 @@
  import { verifyUser } from "./_verify.js";
+import { getPlan } from "./_plan.js";
 
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -89,16 +90,7 @@ export default async function handler(req, res) {
         return res.status(502).json({ error: "Couldn't load your profile." });
       }
       const result = await response.json();
-      // The paid plan lives in its own table that users can't write to
-      let plan = "free";
-      try {
-        const subRes = await fetch(`${SUPABASE_URL}/rest/v1/subscriptions?user_id=eq.${encodeURIComponent(userId)}&select=plan,status,current_period_end`, {
-          headers: { "apikey": SUPABASE_SERVICE_KEY, "Authorization": `Bearer ${SUPABASE_SERVICE_KEY}` },
-        });
-        const sub = subRes.ok ? (await subRes.json())[0] : null;
-        const live = sub && ["active", "trialing"].includes(sub.status) && (!sub.current_period_end || new Date(sub.current_period_end) > new Date());
-        if (live && sub.plan !== "free") plan = sub.plan;
-      } catch (e) { console.error("Plan lookup failed:", e.message); }
+      const plan = await getPlan(userId); // the paid plan lives in its own table users can't write to
       return res.status(200).json({ success: true, data: result[0] || null, plan });
     }
 

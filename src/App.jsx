@@ -59,6 +59,13 @@ async function supabaseRequest(path, options = {}) {
   return res.json();
 }
 
+// ── CALENDAR (Pro) ─────────────────────────────────────────────────────────
+async function calendarApi(action, extra = {}) {
+  const res = await authedFetch("/api/calendar", { method: "POST", body: JSON.stringify({ action, ...extra }) });
+  const data = await res.json().catch(() => ({}));
+  return { ok: res.ok, status: res.status, data };
+}
+
 // ── SESSION TOKENS ─────────────────────────────────────────────────────────
 // Supabase access tokens expire after ~1 hour. These helpers refresh them
 // automatically so long meetings don't start failing mid-call.
@@ -672,6 +679,63 @@ function DateTimeFields({ date, time, onDate, onTime }) {
     <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 15 }}>
       <label style={label}>Date<input type="date" value={date} onChange={e => onDate(e.target.value)} style={input} /></label>
       <label style={label}>Time<input type="time" value={time} onChange={e => onTime(e.target.value)} style={input} /></label>
+    </div>
+  );
+}
+
+// Calendar meetings on the home screen (Pro). Shows this week's meetings that
+// haven't been added yet, each with a Prep button that fills the form.
+function CalendarPanel({ isPro, calendar, savedIds, onConnect, onDisconnect, onRefresh, onPrep }) {
+  const btn = { border: "none", borderRadius: 8, padding: "7px 12px", fontSize: 12, fontWeight: 600, fontFamily: "'Plus Jakarta Sans', sans-serif", whiteSpace: "nowrap" };
+  const box = { background: "#FAF8FF", border: "1px solid #EDE9FE", borderRadius: 12, padding: "12px 14px", marginTop: 14 };
+  if (calendar.state === "unavailable") return null;
+
+  if (!isPro || calendar.state !== "connected") {
+    return (
+      <div style={{ ...box, display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
+        <span style={{ fontSize: 20, filter: isPro ? "none" : "grayscale(1)", opacity: isPro ? 1 : 0.6 }}>📅</span>
+        <span style={{ flex: "1 1 180px", fontSize: 13, color: "#4A4466" }}>
+          <strong style={{ color: "#3B0764" }}>See this week's meetings from Google Calendar</strong>
+          <span style={{ display: "block", fontSize: 12, color: "#9B8FC0", marginTop: 2 }}>Click any meeting to prep it. Read-only, and you can disconnect any time.</span>
+          {calendar.error && <span style={{ display: "block", fontSize: 12, color: "#dc2626", marginTop: 4 }}>{calendar.error}</span>}
+        </span>
+        <button onClick={onConnect} disabled={calendar.loading} style={{ ...btn, background: isPro ? "#6D28D9" : "#EDE9FE", color: isPro ? "white" : "#6D28D9" }}>
+          {calendar.loading ? "Connecting…" : isPro ? "Connect Google Calendar" : "🔒 Pro: Connect calendar"}
+        </button>
+      </div>
+    );
+  }
+
+  const events = calendar.events.filter(e => !savedIds.includes(e.id));
+  return (
+    <div style={box}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: events.length ? 8 : 0 }}>
+        <span style={{ fontSize: 11, fontWeight: 700, color: "#6D28D9", fontFamily: "monospace", textTransform: "uppercase", letterSpacing: "0.07em" }}>📅 From your calendar · next 7 days</span>
+        <span style={{ fontSize: 11.5, color: "#9B8FC0", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 200 }}>{calendar.email}</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
+          <button onClick={onRefresh} disabled={calendar.loading} style={{ ...btn, background: "none", color: "#6D28D9", padding: "4px 6px" }}>{calendar.loading ? "Loading…" : "Refresh"}</button>
+          <button onClick={onDisconnect} style={{ ...btn, background: "none", color: "#9B8FC0", padding: "4px 6px" }}>Disconnect</button>
+        </span>
+      </div>
+      {calendar.error && <p style={{ margin: "4px 0 0", fontSize: 12, color: "#dc2626" }}>{calendar.error}</p>}
+      {!calendar.loading && !calendar.error && events.length === 0 && (
+        <p style={{ margin: "6px 0 0", fontSize: 12.5, color: "#9B8FC0" }}>{calendar.events.length ? "All your calendar meetings are added below." : "No meetings in your calendar for the next 7 days."}</p>
+      )}
+      <div style={{ display: "grid", gap: 6 }}>
+        {events.slice(0, 12).map(ev => {
+          const start = new Date(ev.start);
+          const when = `${dayLabel(isoDay(start))} · ${pad2(start.getHours())}:${pad2(start.getMinutes())}`;
+          return (
+            <div key={ev.id} style={{ display: "flex", alignItems: "center", gap: 10, background: "white", border: "1px solid #EDE9FE", borderRadius: 10, padding: "8px 10px" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 600, color: "#3B0764", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{ev.title}</div>
+                <div style={{ fontSize: 11.5, color: "#6b7280" }}>{when}{ev.attendees.length ? ` · ${ev.attendees.length} ${ev.attendees.length === 1 ? "guest" : "guests"}` : ""}</div>
+              </div>
+              <button onClick={() => onPrep(ev)} style={{ ...btn, background: "#6D28D9", color: "white" }}>Prep</button>
+            </div>
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -2260,6 +2324,16 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const [showMoreFields, setShowMoreFields] = useState(false);
   const [showUpgrade, setShowUpgrade] = useState(null); // name of the Pro feature someone tried to open
   const isPro = ["pro", "teams"].includes(baseProfile.plan);
+  const [prepCalendarId, setPrepCalendarId] = useState(null); // calendar event the form was filled from
+  // Calendar: state is unknown | unavailable (not set up) | disconnected | connected
+  const [calendar, setCalendar] = useState({ state: "unknown", email: "", events: [], loading: false, error: "" });
+  const [calendarNotice, setCalendarNotice] = useState(() => {
+    try {
+      const r = new URLSearchParams(window.location.search).get("calendar");
+      if (r) window.history.replaceState(null, "", window.location.pathname);
+      return { connected: "Google Calendar connected.", cancelled: "Calendar connection cancelled.", scope: "Unmute needs calendar access to show your meetings. Connect again and tick the calendar box.", error: "Couldn't connect Google Calendar. Please try again." }[r] || "";
+    } catch { return ""; }
+  });
   const openBoardroom = () => (isPro ? setBoardroomMode(true) : setShowUpgrade("Boardroom"));
 
   const [sessionGoal, setSessionGoal] = useState("");
@@ -2373,7 +2447,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const resetPrepForm = () => {
     prepRunRef.current++; // drop any brief still being built for the previous meeting
     setActiveMeetingId(null); setPrepTopic(""); setPrepAttendees(""); setPrepGoal(""); setPrepConcerns(""); setPrepData("");
-    setPrepDate(""); setPrepTime(""); setPrepPoints([]); setPrepError(""); setPrepLoading(false); setShowMoreFields(false);
+    setPrepDate(""); setPrepTime(""); setPrepPoints([]); setPrepError(""); setPrepLoading(false); setShowMoreFields(false); setPrepCalendarId(null);
   };
 
   // Saves the form as a meeting (updating it if it's already saved). Returns its id.
@@ -2384,6 +2458,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
       id, savedAt: new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }),
       date: prepDate, time: prepTime, topic: prepTopic, attendees: prepAttendees, goal: prepGoal,
       concerns: prepConcerns, data: prepData, specialtyId, points: prepPoints,
+      ...(prepCalendarId ? { calendarEventId: prepCalendarId } : {}),
     };
     persistMeetings(prev => {
       const old = prev.find(x => x.id === id);
@@ -2400,7 +2475,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
     if ((baseProfile.specialties || []).some(sp => sp.id === m.specialtyId)) setSpecialtyId(m.specialtyId); else setSpecialtyId(null);
     setActiveMeetingId(m.id); setPrepTopic(m.topic || ""); setPrepAttendees(m.attendees || ""); setPrepGoal(m.goal || "");
     setPrepConcerns(m.concerns || ""); setPrepData(m.data || ""); setPrepDate(m.date || ""); setPrepTime(m.time || "");
-    setPrepPoints(m.points || []); setPrepError(""); setPrepLoading(false); setShowPlanner(false);
+    setPrepPoints(m.points || []); setPrepError(""); setPrepLoading(false); setShowPlanner(false); setPrepCalendarId(m.calendarEventId || null);
     if (m.goal) setSessionGoal(m.goal);
   };
   const deleteMeeting = (id) => { persistMeetings(prev => prev.filter(m => m.id !== id)); if (id === activeMeetingId) setActiveMeetingId(null); };
@@ -2408,6 +2483,50 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const buildBriefFromHub = () => { const id = saveMeeting(); if (id) { setMode("prep"); generatePrep(id); } };
   const openMeeting = (m, target = "prep") => { loadMeeting(m); setMode(target); };
   const goHub = () => { setMode("hub"); resetPrepForm(); };
+
+  // ── Calendar ──────────────────────────────────────────────────────────────
+  const loadCalendar = useCallback(async () => {
+    setCalendar(c => ({ ...c, loading: true, error: "" }));
+    try {
+      const { ok, status, data } = await calendarApi("events");
+      if (status === 503) return setCalendar({ state: "unavailable", email: "", events: [], loading: false, error: "" });
+      if (!ok) return setCalendar(c => ({ ...c, loading: false, error: data.error || "Couldn't load your calendar." }));
+      if (!data.connected) {
+        if (data.expired) setCalendarNotice("Your Google Calendar connection expired. Connect it again to see your meetings.");
+        return setCalendar({ state: "disconnected", email: "", events: [], loading: false, error: "" });
+      }
+      setCalendar({ state: "connected", email: data.email, events: data.events || [], loading: false, error: "" });
+    } catch {
+      setCalendar(c => ({ ...c, loading: false, error: "Couldn't load your calendar." }));
+    }
+  }, []);
+  useEffect(() => { if (isPro) loadCalendar(); }, [isPro, loadCalendar]);
+
+  const connectCalendar = async () => {
+    if (!isPro) return setShowUpgrade("Calendar connection");
+    setCalendar(c => ({ ...c, loading: true, error: "" }));
+    const { ok, data } = await calendarApi("auth_url").catch(() => ({ ok: false, data: {} }));
+    if (ok && data.url) { window.location.href = data.url; return; }
+    setCalendar(c => ({ ...c, loading: false, error: data.error || "Couldn't start the Google connection." }));
+  };
+  const disconnectCalendar = async () => {
+    if (!window.confirm("Disconnect Google Calendar? Meetings you've already saved stay.")) return;
+    await calendarApi("disconnect").catch(() => {});
+    setCalendar({ state: "disconnected", email: "", events: [], loading: false, error: "" });
+  };
+
+  // Fills the prep form from a calendar meeting; it's saved when they save or build the brief
+  const prepFromEvent = (ev) => {
+    resetPrepForm();
+    const start = new Date(ev.start);
+    setPrepTopic(ev.title);
+    setPrepDate(isoDay(start));
+    setPrepTime(`${pad2(start.getHours())}:${pad2(start.getMinutes())}`);
+    setPrepAttendees(ev.attendees.map(a => a.name ? `${a.name} (${a.email})` : a.email).join(", "));
+    if (ev.description) { setPrepConcerns(`From the invite:\n${ev.description}`); setShowMoreFields(true); }
+    setPrepCalendarId(ev.id);
+    document.getElementById("prep-heading")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   // ── Live board updates ──────────────────────────────────────────────────
   useEffect(() => { talkingRef.current = talking; }, [talking]);
@@ -2907,6 +3026,13 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
             </button>
           )}
 
+          {calendarNotice && (
+            <div role="status" style={{ display: "flex", alignItems: "center", gap: 10, background: "white", border: "1px solid #C4B5FD", borderRadius: 12, padding: "10px 14px", marginBottom: 14, fontSize: 13.5, color: "#3B0764", textAlign: "left" }}>
+              <span style={{ flex: 1 }}>📅 {calendarNotice}</span>
+              <button onClick={() => setCalendarNotice("")} aria-label="Dismiss" style={{ background: "none", border: "none", color: "#9B8FC0", fontSize: 16 }}>✕</button>
+            </div>
+          )}
+
           <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(0, 5fr) minmax(0, 6fr)", gap: 18, alignItems: "start" }}>
             {/* LEFT: prep a meeting */}
             <section style={card} aria-labelledby="prep-heading">
@@ -2943,6 +3069,15 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
                 <h2 id="week-heading" style={h2}>🗓 Your meetings</h2>
                 {savedMeetings.length > 0 && <span style={{ fontSize: 12, color: "#9B8FC0" }}>{savedMeetings.filter(m => m.points?.length).length} of {savedMeetings.length} prepped</span>}
               </div>
+              <CalendarPanel
+                isPro={isPro}
+                calendar={calendar}
+                savedIds={savedMeetings.map(m => m.calendarEventId).filter(Boolean)}
+                onConnect={connectCalendar}
+                onDisconnect={disconnectCalendar}
+                onRefresh={loadCalendar}
+                onPrep={prepFromEvent}
+              />
               {savedMeetings.length === 0 ? (
                 <div style={{ textAlign: "center", padding: "36px 12px", color: "#9B8FC0" }}>
                   <div style={{ fontSize: 30, marginBottom: 10 }}>🗓</div>
