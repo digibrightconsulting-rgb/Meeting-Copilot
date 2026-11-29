@@ -276,10 +276,11 @@ async function loadServerProfile() {
   try {
     const res = await authedFetch("/api/auth", { method: "POST", body: JSON.stringify({ action: "get_profile" }) });
     if (!res.ok) return undefined; // unknown (network/server problem)
-    const { data } = await res.json();
+    const { data, plan } = await res.json();
     if (!data) return null;
     return {
       ...DEFAULT_PROFILE,
+      plan: plan || "free",
       name: data.name || "", role: data.role || "", roleId: data.role_id || "", company: data.company || "",
       platforms: data.platforms || [], expertise: data.expertise || [],
       jobContext: data.job_context || "", meetingObjective: data.meeting_objective || "", typicalAudience: data.typical_audience || "",
@@ -621,11 +622,70 @@ function SuggestionCard({ item, index, showNote }) {
 
 function Field({ label, value, onChange, placeholder, multiline, rows = 3 }) {
   const [local, setLocal] = useState(value);
+  // Follow changes from outside (loading or clearing a meeting)
+  const [seen, setSeen] = useState(value);
+  if (value !== seen) { setSeen(value); setLocal(value); }
   const base = { width: "100%", background: "white", border: "1px solid #DDD6FE", borderRadius: 8, color: "#1E1033", padding: "10px 14px", fontSize: 14, outline: "none", fontFamily: "'Plus Jakarta Sans', sans-serif", marginTop: 6 };
   return (
     <div style={{ marginBottom: 15 }}>
       <label style={{ fontSize: 12, color: "#6D28D9", fontFamily: "monospace", textTransform: "uppercase", letterSpacing: "0.07em", fontWeight: 600 }}>{label}</label>
       {multiline ? <textarea value={local} onChange={e => setLocal(e.target.value)} onBlur={() => onChange(local)} placeholder={placeholder} rows={rows} style={{ ...base, resize: "vertical" }} /> : <input value={local} onChange={e => setLocal(e.target.value)} onBlur={() => onChange(local)} placeholder={placeholder} style={base} />}
+    </div>
+  );
+}
+
+// ── Meeting dates ──────────────────────────────────────────────────────────
+const pad2 = (n) => String(n).padStart(2, "0");
+const isoDay = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+function dayLabel(date) {
+  if (!date) return "No date set";
+  const today = new Date();
+  const tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+  if (date === isoDay(today)) return "Today";
+  if (date === isoDay(tomorrow)) return "Tomorrow";
+  return new Date(`${date}T00:00`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "short" });
+}
+const meetingWhen = (m) => [dayLabel(m.date), m.time].filter(Boolean).join(" · ");
+
+// Groups meetings by day: upcoming first (soonest at the top), then undated, then past
+function groupMeetings(meetings) {
+  const today = isoDay(new Date());
+  const key = (m) => `${m.date || ""} ${m.time || ""}`;
+  const upcoming = meetings.filter(m => m.date && m.date >= today).sort((a, b) => key(a).localeCompare(key(b)));
+  const undated = meetings.filter(m => !m.date);
+  const past = meetings.filter(m => m.date && m.date < today).sort((a, b) => key(b).localeCompare(key(a)));
+  const groups = [];
+  for (const m of upcoming) {
+    const label = dayLabel(m.date);
+    const last = groups[groups.length - 1];
+    if (last && last.label === label) last.items.push(m); else groups.push({ label, items: [m] });
+  }
+  if (undated.length) groups.push({ label: "No date set", items: undated });
+  if (past.length) groups.push({ label: "Past meetings", items: past, past: true });
+  return groups;
+}
+
+function DateTimeFields({ date, time, onDate, onTime }) {
+  const input = { width: "100%", background: "white", border: "1px solid #DDD6FE", borderRadius: 8, color: "#1E1033", padding: "9px 12px", fontSize: 14, outline: "none", fontFamily: "'Plus Jakarta Sans', sans-serif", marginTop: 6 };
+  const label = { fontSize: 12, color: "#6D28D9", fontFamily: "monospace", textTransform: "uppercase", letterSpacing: "0.07em", fontWeight: 600 };
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 15 }}>
+      <label style={label}>Date<input type="date" value={date} onChange={e => onDate(e.target.value)} style={input} /></label>
+      <label style={label}>Time<input type="time" value={time} onChange={e => onTime(e.target.value)} style={input} /></label>
+    </div>
+  );
+}
+
+function UpgradeModal({ feature, onClose }) {
+  return (
+    <div role="dialog" aria-modal="true" aria-label={`${feature} is a Pro feature`} onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(30,16,51,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, zIndex: 300 }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: "white", borderRadius: 18, padding: "28px 26px", maxWidth: 400, width: "100%", textAlign: "center", fontFamily: "'Plus Jakarta Sans', sans-serif", boxShadow: "0 20px 60px rgba(59,7,100,0.35)" }}>
+        <div style={{ fontSize: 34, marginBottom: 10 }}>🔒</div>
+        <h2 style={{ margin: "0 0 8px", fontFamily: "'Fraunces', Georgia, serif", fontSize: 22, color: "#3B0764" }}>{feature} is part of Pro</h2>
+        <p style={{ margin: "0 0 20px", fontSize: 14, color: "#4A4466", lineHeight: 1.55 }}>Pro is launching soon. Until then, prep and live help in your video calls stay free.</p>
+        <button disabled style={{ width: "100%", background: "#EDE9FE", border: "none", color: "#6D28D9", borderRadius: 10, padding: "13px", fontSize: 14, fontWeight: 700, marginBottom: 8, cursor: "default" }}>Upgrade to Pro: coming soon</button>
+        <button onClick={onClose} style={{ width: "100%", background: "none", border: "none", color: "#6b7280", padding: "10px", fontSize: 13 }}>Close</button>
+      </div>
     </div>
   );
 }
@@ -2192,8 +2252,15 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const [prepPoints, setPrepPoints] = useState([]);
   const [prepLoading, setPrepLoading] = useState(false);
   const [prepError, setPrepError] = useState("");
+  const [prepDate, setPrepDate] = useState("");
+  const [prepTime, setPrepTime] = useState("");
   const [savedMeetings, setSavedMeetings] = useState(() => { try { return JSON.parse(localStorage.getItem("unmute_mkt_meetings") || "[]"); } catch { return []; } });
+  const [activeMeetingId, setActiveMeetingId] = useState(null); // the saved meeting the prep form is editing
   const [showPlanner, setShowPlanner] = useState(false);
+  const [showMoreFields, setShowMoreFields] = useState(false);
+  const [showUpgrade, setShowUpgrade] = useState(null); // name of the Pro feature someone tried to open
+  const isPro = ["pro", "teams"].includes(baseProfile.plan);
+  const openBoardroom = () => (isPro ? setBoardroomMode(true) : setShowUpgrade("Boardroom"));
 
   const [sessionGoal, setSessionGoal] = useState("");
   const [isListening, setIsListening] = useState(false);
@@ -2253,53 +2320,94 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   useEffect(() => { if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight; }, [transcript]);
 
   const prepRunRef = useRef(0);
-  const generatePrep = async () => {
+  const [buildingIds, setBuildingIds] = useState([]); // saved meetings whose brief is being built
+  // Builds the brief for the form's meeting. If it's a saved meeting, the brief
+  // is stored on it even if the person moves on to another meeting meanwhile.
+  const generatePrep = async (meetingId = activeMeetingId) => {
     if (!prepTopic.trim()) { setPrepError("Please enter a meeting topic."); return; }
     const run = ++prepRunRef.current;
-    setPrepLoading(true); setPrepError("");
+    const store = (cards) => { if (meetingId) persistMeetings(prev => prev.map(m => (m.id === meetingId ? { ...m, points: cards } : m))); };
+    const building = (on) => { if (meetingId) setBuildingIds(ids => (on ? [...ids.filter(x => x !== meetingId), meetingId] : ids.filter(x => x !== meetingId))); };
+    setPrepLoading(true); setPrepError(""); building(true);
     // Start the live news search straight away; it's slower than the brief
     const pulsePromise = fetchIndustryPulse(profile, prepTopic, prepGoal);
     pulsePromise.catch(() => {}); // handled below
+    let cards;
     try {
       const raw = await callClaude(buildPrepPrompt(profile, prepTopic, prepAttendees, prepGoal, prepConcerns, prepData));
-      if (run !== prepRunRef.current) return;
-      const cards = safeParse(raw).map(c => c.type === "Industry Pulse" ? { ...c, pulseState: "loading" } : c);
-      setPrepPoints(cards);
-      if (prepGoal) setSessionGoal(prepGoal);
+      cards = safeParse(raw).map(c => c.type === "Industry Pulse" ? { ...c, pulseState: "loading" } : c);
+      store(cards);
+      if (run === prepRunRef.current) { setPrepPoints(cards); if (prepGoal) setSessionGoal(prepGoal); setPrepLoading(false); }
     } catch (e) {
+      building(false);
       if (run === prepRunRef.current) { setPrepError("Error generating brief. Try again."); setPrepLoading(false); }
       console.error(e); return;
     }
-    setPrepLoading(false);
 
     // Swap in the live news when it arrives; fall back to the AI's own pulse if search fails
     try {
       const items = await pulsePromise;
-      if (run !== prepRunRef.current) return;
-      setPrepPoints(prev => prev.map(c => c.type !== "Industry Pulse" ? c : {
+      cards = cards.map(c => c.type !== "Industry Pulse" ? c : {
         ...c,
         pulseState: "live",
         points: items.map(i => i.why ? `${i.headline} — ${i.why}` : i.headline),
         sources: items.map(i => ({ label: [i.source, i.date].filter(Boolean).join(", "), url: i.url })),
         note: "open with one of these",
-      }));
+      });
     } catch (e) {
-      if (run !== prepRunRef.current) return;
       console.warn("Industry Pulse search failed:", e.message);
-      setPrepPoints(prev => prev.map(c => c.type === "Industry Pulse" ? { ...c, pulseState: "fallback", pulseError: e.message } : c));
+      cards = cards.map(c => c.type === "Industry Pulse" ? { ...c, pulseState: "fallback", pulseError: e.message } : c);
     }
+    store(cards); building(false);
+    if (run === prepRunRef.current) setPrepPoints(cards);
   };
 
-  const saveMeeting = () => {
-    if (!prepTopic.trim()) return;
-    const m = { id: Date.now(), savedAt: new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }), topic: prepTopic, attendees: prepAttendees, goal: prepGoal, concerns: prepConcerns, data: prepData, specialtyId };
-    const updated = [m, ...savedMeetings].slice(0, 10);
-    setSavedMeetings(updated);
-    localStorage.setItem("unmute_mkt_meetings", JSON.stringify(updated));
+  // Saved meetings live in this browser. Each one keeps its brief, so the
+  // home screen can show which of the week's meetings are prepped.
+  const persistMeetings = (updater) => setSavedMeetings(prev => {
+    const next = typeof updater === "function" ? updater(prev) : updater;
+    try { localStorage.setItem("unmute_mkt_meetings", JSON.stringify(next)); } catch { /* storage full/blocked */ }
+    return next;
+  });
+
+  const resetPrepForm = () => {
+    prepRunRef.current++; // drop any brief still being built for the previous meeting
+    setActiveMeetingId(null); setPrepTopic(""); setPrepAttendees(""); setPrepGoal(""); setPrepConcerns(""); setPrepData("");
+    setPrepDate(""); setPrepTime(""); setPrepPoints([]); setPrepError(""); setPrepLoading(false); setShowMoreFields(false);
   };
 
-  const loadMeeting = (m) => { if ((baseProfile.specialties || []).some(sp => sp.id === m.specialtyId)) setSpecialtyId(m.specialtyId); else setSpecialtyId(null); setPrepTopic(m.topic); setPrepAttendees(m.attendees); setPrepGoal(m.goal); setPrepConcerns(m.concerns); setPrepData(m.data); setShowPlanner(false); };
-  const deleteMeeting = (id) => { const u = savedMeetings.filter(m => m.id !== id); setSavedMeetings(u); localStorage.setItem("unmute_mkt_meetings", JSON.stringify(u)); };
+  // Saves the form as a meeting (updating it if it's already saved). Returns its id.
+  const saveMeeting = ({ clear = false } = {}) => {
+    if (!prepTopic.trim()) { setPrepError("Please enter a meeting topic."); return null; }
+    const id = activeMeetingId || Date.now();
+    const m = {
+      id, savedAt: new Date().toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }),
+      date: prepDate, time: prepTime, topic: prepTopic, attendees: prepAttendees, goal: prepGoal,
+      concerns: prepConcerns, data: prepData, specialtyId, points: prepPoints,
+    };
+    persistMeetings(prev => {
+      const old = prev.find(x => x.id === id);
+      const keep = old && (prepLoading || !prepPoints.length) ? { points: old.points || [] } : {};
+      return [{ ...m, ...keep }, ...prev.filter(x => x.id !== id)].slice(0, 50);
+    });
+    if (clear) resetPrepForm(); else setActiveMeetingId(id);
+    setPrepError("");
+    return id;
+  };
+
+  const loadMeeting = (m) => {
+    prepRunRef.current++;
+    if ((baseProfile.specialties || []).some(sp => sp.id === m.specialtyId)) setSpecialtyId(m.specialtyId); else setSpecialtyId(null);
+    setActiveMeetingId(m.id); setPrepTopic(m.topic || ""); setPrepAttendees(m.attendees || ""); setPrepGoal(m.goal || "");
+    setPrepConcerns(m.concerns || ""); setPrepData(m.data || ""); setPrepDate(m.date || ""); setPrepTime(m.time || "");
+    setPrepPoints(m.points || []); setPrepError(""); setPrepLoading(false); setShowPlanner(false);
+    if (m.goal) setSessionGoal(m.goal);
+  };
+  const deleteMeeting = (id) => { persistMeetings(prev => prev.filter(m => m.id !== id)); if (id === activeMeetingId) setActiveMeetingId(null); };
+
+  const buildBriefFromHub = () => { const id = saveMeeting(); if (id) { setMode("prep"); generatePrep(id); } };
+  const openMeeting = (m, target = "prep") => { loadMeeting(m); setMode(target); };
+  const goHub = () => { setMode("hub"); resetPrepForm(); };
 
   // ── Live board updates ──────────────────────────────────────────────────
   useEffect(() => { talkingRef.current = talking; }, [talking]);
@@ -2752,13 +2860,13 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   }
 
   // ── HUB — the home screen you land on ────────────────────────────────────
+  // Left: prep a meeting (add the week's meetings one after another).
+  // Right: every saved meeting, grouped by day, with its brief.
   if (mode === "hub") {
-    const tiles = [
-      { key: "boardroom", icon: "📱", title: "Boardroom", desc: "Phone on the table. Live insight in your field.", primary: true, go: () => setBoardroomMode(true) },
-      { key: "prep",      icon: "📋", title: "Prep a Meeting", desc: "Build a brief before you walk in.", go: () => setMode("prep") },
-      { key: "live",      icon: "💻", title: "Desktop Live", desc: "Full split-screen view for video calls.", go: () => setMode("live") },
-      { key: "summary",   icon: "📊", title: "Last Summary", desc: summary ? "View your latest debrief." : "No debrief yet.", go: () => setMode("summary") },
-    ];
+    const groups = groupMeetings(savedMeetings);
+    const card = { background: "white", border: "1px solid #DDD6FE", borderRadius: 18, padding: "22px 22px", boxShadow: "0 1px 3px rgba(0,0,0,0.04)", textAlign: "left" };
+    const h2 = { margin: "0 0 4px", fontFamily: "'Fraunces', Georgia, serif", fontSize: 21, fontWeight: 700, color: "#3B0764" };
+    const smallBtn = { border: "none", borderRadius: 8, padding: "7px 12px", fontSize: 12, fontWeight: 600, fontFamily: "'Plus Jakarta Sans', sans-serif", whiteSpace: "nowrap" };
 
     return (
       <div style={{ minHeight: "100vh", background: "linear-gradient(160deg, #F5F3FF 0%, #EDE9FE 100%)", fontFamily: "'Plus Jakarta Sans', sans-serif", color: "#1E1033", padding: "0 0 40px" }}>
@@ -2766,27 +2874,30 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
           @import url('https://fonts.googleapis.com/css2?family=Fraunces:wght@700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
           @keyframes spin{to{transform:rotate(360deg)}}
           *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+          button{cursor:pointer}
         `}</style>
+        {showUpgrade && <UpgradeModal feature={showUpgrade} onClose={() => setShowUpgrade(null)} />}
 
         {/* Slim bar */}
         <div style={{ background: "#3B0764", padding: "14px 18px", display: "flex", alignItems: "center", gap: 10 }}>
           <div style={{ width: 30, height: 30, borderRadius: 8, background: "#7C3AED", display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Fraunces', Georgia, serif", fontWeight: 700, color: "white", fontSize: 15, flexShrink: 0 }}>U</div>
           <div style={{ fontFamily: "'Fraunces', Georgia, serif", fontWeight: 700, fontSize: 17, color: "white" }}>Unmute</div>
+          {isPro && <span style={{ background: "#7C3AED", color: "white", fontSize: 10, fontWeight: 700, padding: "2px 8px", borderRadius: 10, letterSpacing: "0.05em" }}>PRO</span>}
           <button onClick={onEditProfile} style={{ marginLeft: "auto", background: "rgba(255,255,255,0.1)", border: "none", color: "rgba(255,255,255,0.8)", borderRadius: 8, padding: "7px 12px", fontSize: 12 }}>Profile</button>
           <button onClick={signOut} style={{ background: "none", border: "none", color: "rgba(196,181,253,0.55)", fontSize: 12, padding: "7px 4px" }}>Sign out</button>
         </div>
 
-        <div style={{ maxWidth: 620, margin: "0 auto", padding: "28px 18px 0" }}>
+        <div style={{ maxWidth: 1180, margin: "0 auto", padding: "28px 18px 0" }}>
           <p style={{ margin: "0 0 4px", fontSize: 13, color: "#9B8FC0", fontFamily: "monospace", letterSpacing: "0.05em" }}>
             {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }).toUpperCase()}
           </p>
           <h1 style={{ margin: "0 0 4px", fontFamily: "'Fraunces', Georgia, serif", fontSize: 30, fontWeight: 900, color: "#3B0764", letterSpacing: "-0.02em" }}>
             Hi {profile.name ? profile.name.split(" ")[0] : "there"}
           </h1>
-          <p style={{ margin: "0 0 26px", fontSize: 14, color: "#6b7280" }}>{profile.role}{profile.company ? ` · ${profile.company}` : ""}</p>
+          <p style={{ margin: "0 0 22px", fontSize: 14, color: "#6b7280" }}>{profile.role}{profile.company ? ` · ${profile.company}` : ""}</p>
 
           {!hasBrain(baseProfile) && (
-            <button onClick={onEditProfile} style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "linear-gradient(135deg, #6D28D9, #8B5CF6)", color: "white", border: "none", borderRadius: 16, padding: "16px 20px", marginBottom: 14, display: "flex", alignItems: "center", gap: 14, fontFamily: "'Plus Jakarta Sans', sans-serif", boxShadow: "0 6px 20px rgba(109,40,217,0.3)" }}>
+            <button onClick={onEditProfile} style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "linear-gradient(135deg, #6D28D9, #8B5CF6)", color: "white", border: "none", borderRadius: 16, padding: "16px 20px", marginBottom: 18, display: "flex", alignItems: "center", gap: 14, fontFamily: "'Plus Jakarta Sans', sans-serif", boxShadow: "0 6px 20px rgba(109,40,217,0.3)" }}>
               <span style={{ fontSize: 26 }}>✨</span>
               <span style={{ flex: 1 }}>
                 <span style={{ display: "block", fontWeight: 700, fontSize: 15 }}>Upgrade your profile</span>
@@ -2796,25 +2907,94 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
             </button>
           )}
 
-          <div style={{ display: "grid", gap: 12 }}>
-            {tiles.map(t => (
-              <button key={t.key} onClick={t.go} style={{
-                width: "100%", textAlign: "left", cursor: "pointer",
-                background: t.primary ? "#3B0764" : "white",
-                border: t.primary ? "none" : "1px solid #DDD6FE",
-                borderRadius: 16, padding: "20px 20px",
-                display: "flex", alignItems: "center", gap: 16,
-                boxShadow: t.primary ? "0 8px 24px rgba(59,7,100,0.28)" : "0 1px 3px rgba(0,0,0,0.04)",
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-              }}>
-                <div style={{ fontSize: 28, flexShrink: 0 }}>{t.icon}</div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 18, fontWeight: 700, color: t.primary ? "white" : "#3B0764", marginBottom: 3 }}>{t.title}</div>
-                  <div style={{ fontSize: 13, color: t.primary ? "rgba(196,181,253,0.85)" : "#9B8FC0", lineHeight: 1.45 }}>{t.desc}</div>
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "minmax(0, 5fr) minmax(0, 6fr)", gap: 18, alignItems: "start" }}>
+            {/* LEFT: prep a meeting */}
+            <section style={card} aria-labelledby="prep-heading">
+              <h2 id="prep-heading" style={h2}>📋 Prep a meeting</h2>
+              <p style={{ margin: "0 0 18px", fontSize: 13, color: "#6b7280" }}>Add each of this week's meetings, then build a brief for any of them.</p>
+              {activeMeetingId && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#F5F3FF", borderRadius: 8, padding: "8px 12px", marginBottom: 14, fontSize: 12, color: "#5B21B6" }}>
+                  <span style={{ flex: 1 }}>Editing a saved meeting</span>
+                  <button onClick={resetPrepForm} style={{ ...smallBtn, background: "white", color: "#6D28D9", border: "1px solid #DDD6FE" }}>+ New meeting</button>
                 </div>
-                <div style={{ fontSize: 20, color: t.primary ? "rgba(255,255,255,0.5)" : "#C4B5FD", flexShrink: 0 }}>›</div>
+              )}
+              <ProfilePicker profile={baseProfile} value={specialtyId} onChange={setSpecialtyId} />
+              <Field label="Meeting topic *" value={prepTopic} onChange={setPrepTopic} placeholder="e.g. Q3 paid media budget review" />
+              <DateTimeFields date={prepDate} time={prepTime} onDate={setPrepDate} onTime={setPrepTime} />
+              <Field label="Attendees & their roles" value={prepAttendees} onChange={setPrepAttendees} placeholder="e.g. CMO (Sarah), agency lead (Tom)" />
+              <Field label="Your goal" value={prepGoal} onChange={setPrepGoal} placeholder="e.g. Get sign-off on the Meta budget increase" />
+              <button onClick={() => setShowMoreFields(v => !v)} style={{ background: "none", border: "none", padding: "0 0 14px", color: "#6D28D9", fontSize: 12.5, fontWeight: 600 }}>
+                {showMoreFields ? "− Fewer details" : "+ More details (topics, data to reference)"}
               </button>
-            ))}
+              {showMoreFields && <>
+                <Field label="Expected topics / concerns" value={prepConcerns} onChange={setPrepConcerns} placeholder="e.g. ROAS decline, attribution, competitor spend" multiline rows={2} />
+                <Field label="Data / context to reference" value={prepData} onChange={setPrepData} placeholder="e.g. Meta ROAS up 18% QoQ" multiline rows={2} />
+              </>}
+              {prepError && <div style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: "10px 14px", marginBottom: 12, color: "#dc2626", fontSize: 12 }}>⚠ {prepError}</div>}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <button onClick={() => saveMeeting({ clear: true })} style={{ background: "white", border: "1px solid #C4B5FD", color: "#5B21B6", borderRadius: 10, padding: "12px", fontSize: 13.5, fontWeight: 600 }}>📅 Save & add another</button>
+                <button onClick={buildBriefFromHub} style={{ background: "#6D28D9", border: "none", color: "white", borderRadius: 10, padding: "12px", fontSize: 13.5, fontWeight: 700, boxShadow: "0 2px 8px rgba(109,40,217,0.3)" }}>⚡ Build brief</button>
+              </div>
+            </section>
+
+            {/* RIGHT: prepped meetings */}
+            <section style={card} aria-labelledby="week-heading">
+              <div style={{ display: "flex", alignItems: "baseline", gap: 10 }}>
+                <h2 id="week-heading" style={h2}>🗓 Your meetings</h2>
+                {savedMeetings.length > 0 && <span style={{ fontSize: 12, color: "#9B8FC0" }}>{savedMeetings.filter(m => m.points?.length).length} of {savedMeetings.length} prepped</span>}
+              </div>
+              {savedMeetings.length === 0 ? (
+                <div style={{ textAlign: "center", padding: "36px 12px", color: "#9B8FC0" }}>
+                  <div style={{ fontSize: 30, marginBottom: 10 }}>🗓</div>
+                  <p style={{ margin: 0, fontSize: 13.5, lineHeight: 1.6 }}>No meetings yet.<br />Add your first one on the left: it'll show up here with its brief.</p>
+                </div>
+              ) : groups.map(g => (
+                <div key={g.label} style={{ marginTop: 16, opacity: g.past ? 0.7 : 1 }}>
+                  <p style={{ margin: "0 0 8px", fontSize: 11, fontWeight: 700, color: "#6D28D9", fontFamily: "monospace", textTransform: "uppercase", letterSpacing: "0.07em" }}>{g.label}</p>
+                  <div style={{ display: "grid", gap: 8 }}>
+                    {g.items.map(m => {
+                      const building = buildingIds.includes(m.id);
+                      const ready = !building && m.points?.length > 0;
+                      return (
+                        <div key={m.id} style={{ border: "1px solid #EDE9FE", borderRadius: 12, padding: "12px 14px", display: "flex", flexWrap: "wrap", alignItems: "center", gap: 10, background: m.id === activeMeetingId ? "#FAF8FF" : "white" }}>
+                          <div style={{ flex: "1 1 200px", minWidth: 0 }}>
+                            <div style={{ fontSize: 14.5, fontWeight: 700, color: "#3B0764", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.topic}</div>
+                            <div style={{ fontSize: 12, color: "#6b7280", marginTop: 2, display: "flex", flexWrap: "wrap", gap: "2px 8px", alignItems: "center" }}>
+                              {m.time && <span>{m.time}</span>}
+                              {m.attendees && <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 220 }}>{m.attendees}</span>}
+                              <span style={{ fontWeight: 600, color: building ? "#B45309" : ready ? "#047857" : "#9B8FC0" }}>{building ? "● Building brief…" : ready ? "✓ Brief ready" : "○ No brief yet"}</span>
+                            </div>
+                          </div>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button onClick={() => openMeeting(m, "prep")} style={{ ...smallBtn, background: ready || building ? "#F5F3FF" : "#6D28D9", color: ready || building ? "#5B21B6" : "white" }}>{ready || building ? "Open brief" : "Prep"}</button>
+                            {!g.past && <button onClick={() => openMeeting(m, "live")} style={{ ...smallBtn, background: "#3B0764", color: "white" }}>Start live</button>}
+                            <button onClick={() => { if (window.confirm(`Delete "${m.topic}"?`)) deleteMeeting(m.id); }} aria-label={`Delete ${m.topic}`} style={{ ...smallBtn, background: "none", color: "#9B8FC0", padding: "7px 8px" }}>✕</button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </section>
+          </div>
+
+          {/* Secondary: Boardroom (Pro) and the last debrief */}
+          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "1fr 1fr", gap: 12, marginTop: 18 }}>
+            <button onClick={openBoardroom} style={{ textAlign: "left", background: isPro ? "#3B0764" : "#F3F1F8", border: isPro ? "none" : "1px dashed #C4B5FD", borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, fontFamily: "'Plus Jakarta Sans', sans-serif", color: isPro ? "white" : "#6b7280" }}>
+              <span style={{ fontSize: 24, filter: isPro ? "none" : "grayscale(1)", opacity: isPro ? 1 : 0.6 }}>📱</span>
+              <span style={{ flex: 1 }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 700, fontSize: 15, color: isPro ? "white" : "#6b7280" }}>Boardroom{!isPro && <span style={{ background: "#6D28D9", color: "white", fontSize: 10, fontWeight: 700, padding: "2px 7px", borderRadius: 10 }}>🔒 PRO</span>}</span>
+                <span style={{ display: "block", fontSize: 12.5, marginTop: 2, color: isPro ? "rgba(196,181,253,0.85)" : "#9ca3af" }}>Phone on the table for in-person meetings.</span>
+              </span>
+            </button>
+            <button onClick={() => setMode("summary")} style={{ textAlign: "left", background: "white", border: "1px solid #DDD6FE", borderRadius: 16, padding: "16px 18px", display: "flex", alignItems: "center", gap: 14, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+              <span style={{ fontSize: 24 }}>📊</span>
+              <span style={{ flex: 1 }}>
+                <span style={{ display: "block", fontWeight: 700, fontSize: 15, color: "#3B0764" }}>Last summary</span>
+                <span style={{ display: "block", fontSize: 12.5, marginTop: 2, color: "#9B8FC0" }}>{summary ? "View your latest debrief." : "No debrief yet."}</span>
+              </span>
+            </button>
           </div>
         </div>
       </div>
@@ -2836,7 +3016,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
 
       {/* Header */}
       <div style={{ background: "#3B0764", padding: isMobile ? "10px 12px" : "0 22px", minHeight: 56, display: "flex", alignItems: "center", gap: isMobile ? 8 : 12, flexShrink: 0, flexWrap: isMobile ? "wrap" : "nowrap" }}>
-        <button onClick={() => setMode("hub")} style={{ background: "rgba(255,255,255,0.12)", border: "none", color: "white", borderRadius: 8, width: 34, height: 34, fontSize: 17, flexShrink: 0, lineHeight: 1 }}>‹</button>
+        <button onClick={goHub} title="Home" style={{ background: "rgba(255,255,255,0.12)", border: "none", color: "white", borderRadius: 8, width: 34, height: 34, fontSize: 17, flexShrink: 0, lineHeight: 1 }}>‹</button>
         <div style={{ display: isMobile ? "none" : "flex", alignItems: "center", gap: 9, marginRight: 6, flexShrink: 0, whiteSpace: "nowrap" }}>
           <div style={{ width: 30, height: 30, borderRadius: 8, background: "#7C3AED", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 15, fontFamily: "'Fraunces', Georgia, serif", fontWeight: 700, color: "white" }}>U</div>
           <div>
@@ -2876,7 +3056,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
             </div>
           )}
         </div>
-        <button onClick={() => setBoardroomMode(true)} style={{ background: "#7C3AED", border: "none", color: "white", borderRadius: 8, padding: "7px 14px", fontSize: 12, fontWeight: 600, marginLeft: isMobile ? "auto" : 0, flexShrink: 0, whiteSpace: "nowrap" }}>📱 Boardroom</button>
+        <button onClick={openBoardroom} style={{ background: isPro ? "#7C3AED" : "rgba(255,255,255,0.1)", border: "none", color: isPro ? "white" : "rgba(255,255,255,0.55)", borderRadius: 8, padding: "7px 14px", fontSize: 12, fontWeight: 600, marginLeft: isMobile ? "auto" : 0, flexShrink: 0, whiteSpace: "nowrap" }}>📱 Boardroom{isPro ? "" : " · Pro"}</button>
         {mode === "live" && (
           <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
             <button onClick={clearSession} style={{ background: "rgba(255,255,255,0.1)", border: "1px solid rgba(255,255,255,0.15)", color: "rgba(255,255,255,0.7)", borderRadius: 8, padding: "5px 12px", fontSize: 12, whiteSpace: "nowrap" }}>Clear</button>
@@ -2889,6 +3069,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
         <AccountMenu name={profile.name} role={profile.role} onGuide={() => setShowGuide(true)} onEditProfile={onEditProfile} onSignOut={signOut} />
       </div>
       {showGuide && <SetupGuideModal onClose={() => setShowGuide(false)} />}
+      {showUpgrade && <UpgradeModal feature={showUpgrade} onClose={() => setShowUpgrade(null)} />}
 
       {/* PREP MODE */}
       {mode === "prep" && (
@@ -2906,7 +3087,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
                     <div key={m.id} style={{ padding: "10px 14px", borderBottom: i < savedMeetings.length - 1 ? "1px solid #F5F3FF" : "none", display: "flex", alignItems: "center", gap: 8 }}>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontSize: 13, fontWeight: 600, color: "#3B0764", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{m.topic}</div>
-                        <div style={{ fontSize: 11, color: "#9B8FC0", fontFamily: "monospace" }}>{m.savedAt}</div>
+                        <div style={{ fontSize: 11, color: "#9B8FC0", fontFamily: "monospace" }}>{m.date ? meetingWhen(m) : m.savedAt}{m.points?.length ? " · brief ready" : ""}</div>
                       </div>
                       <button onClick={() => loadMeeting(m)} style={{ background: "#6D28D9", border: "none", color: "white", borderRadius: 6, padding: "4px 10px", fontSize: 11, fontWeight: 600, cursor: "pointer" }}>Load</button>
                       <button onClick={() => deleteMeeting(m.id)} style={{ background: "#FEF2F2", border: "1px solid #FCA5A5", color: "#DC2626", borderRadius: 6, padding: "4px 8px", fontSize: 11, cursor: "pointer" }}>✕</button>
@@ -2926,15 +3107,16 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
               </p>
             )}
             <Field label="Meeting Topic *" value={prepTopic} onChange={setPrepTopic} placeholder="e.g. Q3 Paid Media Budget Review" />
+            <DateTimeFields date={prepDate} time={prepTime} onDate={setPrepDate} onTime={setPrepTime} />
             <Field label="Attendees & Their Roles" value={prepAttendees} onChange={setPrepAttendees} placeholder="e.g. CMO (Sarah), CFO (James), Head of Performance (Tom)" multiline rows={2} />
             <Field label="Your Goal" value={prepGoal} onChange={setPrepGoal} placeholder="e.g. Get sign-off on Meta budget increase for Q3" />
             <Field label="Expected Topics / Concerns" value={prepConcerns} onChange={setPrepConcerns} placeholder="e.g. ROAS decline, Meta attribution, competitor spend" multiline rows={2} />
             <Field label="Data / Context to Reference" value={prepData} onChange={setPrepData} placeholder="e.g. Meta ROAS up 18% QoQ, Google CPA down 12% since smart bidding switch" multiline rows={2} />
             {prepError && <div style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: "10px 14px", marginBottom: 14, color: "#dc2626", fontSize: 12, fontFamily: "monospace" }}>⚠ {prepError}</div>}
-            <button onClick={generatePrep} disabled={prepLoading} style={{ width: "100%", background: "#6D28D9", border: "none", color: "white", borderRadius: 10, padding: "13px", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 9, boxShadow: "0 2px 8px rgba(109,40,217,0.3)" }}>
+            <button onClick={() => generatePrep()} disabled={prepLoading} style={{ width: "100%", background: "#6D28D9", border: "none", color: "white", borderRadius: 10, padding: "13px", fontSize: 14, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 9, boxShadow: "0 2px 8px rgba(109,40,217,0.3)" }}>
               {prepLoading ? <><div style={{ width: 14, height: 14, border: "2px solid white", borderTopColor: "transparent", borderRadius: "50%", animation: "spin 0.7s linear infinite" }} />Generating Brief + Industry Pulse…</> : "⚡ Generate Meeting Brief"}
             </button>
-            {prepTopic.trim() && <button onClick={saveMeeting} style={{ width: "100%", marginTop: 10, background: "white", border: "1px solid #DDD6FE", color: "#5B21B6", borderRadius: 10, padding: "11px", fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}>📅 Save for Later</button>}
+            {prepTopic.trim() && <button onClick={() => saveMeeting()} style={{ width: "100%", marginTop: 10, background: "white", border: "1px solid #DDD6FE", color: "#5B21B6", borderRadius: 10, padding: "11px", fontSize: 13, fontWeight: 600, display: "flex", alignItems: "center", justifyContent: "center", gap: 7 }}>📅 {activeMeetingId ? "Save changes" : "Save to my meetings"}</button>}
             {prepPoints.length > 0 && <button onClick={() => setMode("live")} style={{ width: "100%", marginTop: 10, background: "#F5F3FF", border: "1px solid #C4B5FD", color: "#6D28D9", borderRadius: 10, padding: "12px", fontSize: 13, fontWeight: 600 }}>→ Enter Live Mode</button>}
           </div>
           <div style={{ overflowY: "auto", padding: "24px 26px", background: "#F5F3FF" }}>
