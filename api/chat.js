@@ -7,7 +7,7 @@ const ALLOWED_MODELS = {
 };
 const MAX_MESSAGES = 20;
 const MAX_TEXT_CHARS = 130000;      // all text, including text from attached files
-const MAX_FILE_CHARS = 4400000;     // base64 of attached PDFs and images (~3.2 MB of files)
+const MAX_FILE_CHARS = 3500000;     // base64 of attached PDFs and images (~2.5 MB of files)
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 // Rebuilds the messages from allowed parts only: text, and base64 images/PDFs.

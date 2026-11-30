@@ -712,7 +712,7 @@ function AttachmentPicker({ files, onChange, disabled }) {
           style={{ background: "white", border: "1px solid #C4B5FD", color: "#5B21B6", borderRadius: 8, padding: "8px 12px", fontSize: 13, fontWeight: 600, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
           {busy ? "Reading…" : "📎 Attach files"}
         </button>
-        <span style={{ fontSize: 12, color: "#9B8FC0", flex: "1 1 180px", lineHeight: 1.4 }}>PDF, Excel, CSV, Word or screenshots · drop here · up to {MAX_FILES}</span>
+        <span style={{ fontSize: 12, color: "#9B8FC0", flex: "1 1 180px", lineHeight: 1.4 }}>A 1–2 page PDF, an Excel/CSV extract or a screenshot · up to {MAX_FILES} files · drop here</span>
         <input ref={inputRef} type="file" multiple accept={ACCEPT} hidden onChange={e => { add(e.target.files); e.target.value = ""; }} />
       </div>
       {files.length > 0 && (
