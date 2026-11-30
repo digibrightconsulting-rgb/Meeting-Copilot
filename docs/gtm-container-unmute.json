@@ -447,10 +447,10 @@
           {
             "type": "TEMPLATE",
             "key": "value",
-            "value": "G-XXXXXXXXXX"
+            "value": "G-4X8Q55ZPXK"
           }
         ],
-        "notes": "Replace with your GA4 measurement ID"
+        "notes": "GA4 stream: HP (https://meetunmute.com)"
       },
       {
         "accountId": "0",
