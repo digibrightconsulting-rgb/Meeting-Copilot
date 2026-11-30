@@ -111,6 +111,10 @@ export class MeetingTranscriber {
       punctuate: "true",
       interim_results: "false",
       endpointing: "300",
+      // Opt out of Deepgram's Model Improvement Program: audio is kept only as
+      // long as needed to transcribe it, never used for training. No extra cost
+      // on Pay as you Go / Growth since March 2026.
+      mip_opt_out: "true",
     });
     for (const term of this.keyterms) params.append("keyterm", term);
     const ws = new WebSocket(`wss://api.deepgram.com/v1/listen?${params}`, ["bearer", token]);
