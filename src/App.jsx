@@ -425,7 +425,12 @@ ${translateNote}
 ${prev}
 THINK FIRST (don't output this): What is actually being discussed? What is the underlying question, tension or decision behind it? What does the room seem to be missing that someone with their experience would know?
 
-THEN write 2 talking points that:
+THEN write 2 talking points. They are read at a glance DURING the call, so they must be short:
+- A headline of max 8 words that IS the point.
+- 2 or 3 bullets of max 12 words each: the reasoning, trade-off or specifics they'd say out loud. Fragments are fine, no filler.
+- Address them as "you"; never use their name.
+
+The points must:
 - Get to the core of the issue, not surface-level observations or generic tips.
 - Draw directly on their role, expertise and platforms. This is what lets THEM add value others in the room can't.
 - Are substantive: a framework, a trade-off, a lesson from their domain, a reframe, or a concrete recommendation.
@@ -435,8 +440,8 @@ ${previous?.topic ? `If the discussion is still on the same topic and the curren
 
 Respond ONLY with JSON:
 {"changed": true, "topic": "what's being discussed, max 8 words", "points": [
-  {"headline": "the point in max 10 words", "detail": "2-3 sentences they could actually say, in natural spoken English", "angle": "max 15 words: why this lands coming from them (tie to their experience)"},
-  {"headline": "...", "detail": "...", "angle": "..."}
+  {"headline": "max 8 words", "bullets": ["max 12 words", "max 12 words"], "angle": "max 8 words, why it lands coming from you", "detail": "2-3 sentences they could say if there's time, in natural spoken English"},
+  {"headline": "...", "bullets": ["...", "..."], "angle": "...", "detail": "..."}
 ]}`;
 }
 
@@ -456,7 +461,7 @@ ${speakerNote}
 ${translateNote}
 
 Give 2 quick IDEAS (a suggestion, angle or example they could raise) and 2 QUESTIONS (smart questions they could ask the room), all about what was JUST discussed.
-- Short: ideas max 22 words, questions max 18 words. Natural spoken English.
+- One line each, read at a glance: ideas max 14 words, questions max 14 words. Natural spoken English.
 - No invented statistics.
 ${avoid.length ? `- Don't repeat or rephrase any of these already shown:\n${avoid.map(a => "  • " + a).join("\n")}` : ""}
 
@@ -2012,6 +2017,37 @@ function PendingNote({ show, what }) {
   return <div style={{ margin: "0 0 10px", background: "#EDE9FE", color: "#5B21B6", fontSize: 11.5, fontWeight: 600, borderRadius: 8, padding: "6px 10px" }}>New {what} ready. They'll appear when you move your mouse away.</div>;
 }
 
+// What gets pinned (and shown in the summary) for a talking point
+const pointText = (pt) => `${pt.headline}: ${pt.bullets?.length ? pt.bullets.join("; ") : pt.detail}`;
+
+function TalkingPointCard({ pt, pinned, onPin }) {
+  const [open, setOpen] = useState(false);
+  const bullets = Array.isArray(pt.bullets) ? pt.bullets.filter(Boolean) : [];
+  const more = bullets.length > 0 && pt.detail; // older points have only "detail"
+  return (
+    <div style={{ background: "white", border: "1px solid #E9E5FB", borderLeft: "4px solid #6D28D9", borderRadius: 12, padding: "14px 16px", marginBottom: 12, boxShadow: "0 1px 4px rgba(59,7,100,0.06)", animation: "slideIn 0.3s ease both" }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 6 }}>
+        <div style={{ fontWeight: 700, fontSize: 16.5, color: "#1E1033", lineHeight: 1.3, flex: 1 }}>{pt.headline}</div>
+        <PinButton pinned={pinned} onClick={() => onPin(pt)} />
+      </div>
+      {bullets.length > 0 ? (
+        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 14.5, color: "#374151", lineHeight: 1.5 }}>
+          {bullets.map((b, i) => <li key={i} style={{ marginBottom: 2 }}>{b}</li>)}
+        </ul>
+      ) : (
+        <p style={{ margin: 0, fontSize: 14, color: "#374151", lineHeight: 1.6 }}>{pt.detail}</p>
+      )}
+      {open && more && <p style={{ margin: "10px 0 0", fontSize: 13.5, color: "#4B5563", lineHeight: 1.6, borderTop: "1px solid #F1EEFB", paddingTop: 10 }}>{pt.detail}</p>}
+      {(pt.angle || more) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 10, flexWrap: "wrap" }}>
+          {pt.angle && <span style={{ fontSize: 12, color: "#6D28D9", background: "#F5F3FF", borderRadius: 8, padding: "4px 9px", lineHeight: 1.4 }}>Your angle: {pt.angle}</span>}
+          {more && <button onClick={() => setOpen(o => !o)} aria-expanded={open} style={{ marginLeft: "auto", background: "none", border: "none", color: "#7C3AED", fontSize: 12, fontWeight: 600, padding: "2px 0" }}>{open ? "Less ▴" : "More ▾"}</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function TalkingPointsPanel({ talking, loading, isListening, hasTranscript, pending, onHover, onRefresh, onPin, pinnedTexts }) {
   return (
     <div onMouseEnter={() => onHover(true)} onMouseLeave={() => onHover(false)} style={{ textAlign: "left", background: "#FAFAFF", borderRight: "1px solid #DDD6FE", display: "flex", flexDirection: "column", minHeight: 0 }}>
@@ -2036,14 +2072,7 @@ function TalkingPointsPanel({ talking, loading, isListening, hasTranscript, pend
           </div>
         )}
         {talking?.points.map((pt, i) => (
-          <div key={pt.id || i} style={{ background: "white", border: "1px solid #E9E5FB", borderLeft: "4px solid #6D28D9", borderRadius: 12, padding: "16px 18px", marginBottom: 14, boxShadow: "0 1px 4px rgba(59,7,100,0.06)", animation: "slideIn 0.3s ease both" }}>
-            <div style={{ display: "flex", gap: 10, alignItems: "flex-start", marginBottom: 8 }}>
-              <div style={{ fontWeight: 700, fontSize: 16, color: "#1E1033", lineHeight: 1.35, flex: 1 }}>{pt.headline}</div>
-              <PinButton pinned={pinnedTexts.includes(`${pt.headline}: ${pt.detail}`)} onClick={() => onPin(pt)} />
-            </div>
-            <p style={{ margin: 0, fontSize: 14, color: "#374151", lineHeight: 1.65 }}>{pt.detail}</p>
-            {pt.angle && <div style={{ marginTop: 10, fontSize: 12, color: "#6D28D9", background: "#F5F3FF", borderRadius: 8, padding: "6px 10px", lineHeight: 1.5 }}>Your angle: {pt.angle}</div>}
-          </div>
+          <TalkingPointCard key={pt.id || i} pt={pt} pinned={pinnedTexts.includes(pointText(pt))} onPin={onPin} />
         ))}
       </div>
     </div>
@@ -2447,7 +2476,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
       const raw = await callClaude(buildTalkingPointsPrompt(profile, formatTranscript(all.slice(-40)), sessionGoal, language, prepContext, previous));
       const data = safeParse(raw);
       if (data && data.changed !== false && Array.isArray(data.points) && data.points.length) {
-        const next = { topic: data.topic || "", points: data.points.slice(0, 2).map(p => ({ ...p, id: Date.now() + Math.random() })), at: new Date() };
+        const next = { topic: data.topic || "", points: data.points.slice(0, 2).map(p => ({ ...p, bullets: Array.isArray(p.bullets) ? p.bullets.slice(0, 3) : undefined, id: Date.now() + Math.random() })), at: new Date() };
         applyOrHold("talking", () => setTalking(next));
       } else if (talkingRef.current) {
         applyOrHold("talking", () => setTalking(t => t ? { ...t, at: new Date() } : t));
@@ -3152,7 +3181,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
               talking={talking} loading={talkingLoading} isListening={isListening} hasTranscript={transcript.length > 0}
               pending={pendingFlags.talking} onHover={on => setHover("talking", on)}
               onRefresh={() => fetchTalkingPoints({ force: true })}
-              onPin={(pt) => pinItem("Talking point", `${pt.headline}: ${pt.detail}`)}
+              onPin={(pt) => pinItem("Talking point", pointText(pt))}
               pinnedTexts={pins.map(p => p.text)}
             />
             <div style={{ display: "grid", gridTemplateRows: "1fr 1fr", minHeight: 0, borderRight: isMobile ? "none" : "1px solid #DDD6FE" }}>
