@@ -143,6 +143,18 @@ async function supabaseAuthPost(path, body) {
   return { ok: res.ok, data };
 }
 
+// ── Funnel events for Tag Manager (see public/track.js) ────────────────────
+function track(event, params) {
+  try { window.unmuteTrack?.(event, params); } catch { /* tracking must never break the app */ }
+}
+// Same, but waits (briefly) for the tags to fire, e.g. before a page reload
+function trackThen(event, params, done) {
+  let called = false;
+  const finish = () => { if (!called) { called = true; done(); } };
+  try { window.dataLayer?.push({ event, ...params, eventCallback: finish, eventTimeout: 1500 }); } catch { /* ignore */ }
+  setTimeout(finish, window.dataLayer ? 1600 : 0);
+}
+
 // Returns { signedIn: true } if the account is usable straight away,
 // or { signedIn: false } if a confirmation email was sent.
 async function signUpWithEmail(name, email, password) {
@@ -150,6 +162,7 @@ async function signUpWithEmail(name, email, password) {
     email, password, data: { name },
   });
   if (!ok) throw new Error(friendlyAuthError(data, "Could not create your account. Please try again."));
+  track("sign_up", { method: "email" });
   if (data.access_token) { storeSession(data); return { signedIn: true }; }
   return { signedIn: false };
 }
@@ -164,6 +177,7 @@ async function signInWithEmail(email, password) {
   const { ok, data } = await supabaseAuthPost("/token?grant_type=password", { email, password });
   if (!ok || !data.access_token) throw new Error(friendlyAuthError(data, "Could not sign you in. Please try again."));
   storeSession(data);
+  track("login", { method: "email" });
 }
 
 async function sendPasswordReset(email) {
@@ -740,6 +754,7 @@ function AttachmentPicker({ files, onChange, disabled }) {
 }
 
 function UpgradeModal({ feature, onClose }) {
+  useEffect(() => { track("upgrade_viewed", { feature }); }, [feature]);
   return (
     <div role="dialog" aria-modal="true" aria-label={`${feature} is a Pro feature`} onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(30,16,51,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 20, zIndex: 300 }}>
       <div onClick={e => e.stopPropagation()} style={{ background: "white", borderRadius: 18, padding: "28px 26px", maxWidth: 400, width: "100%", textAlign: "center", fontFamily: "'Plus Jakarta Sans', sans-serif", boxShadow: "0 20px 60px rgba(59,7,100,0.35)" }}>
@@ -2255,8 +2270,9 @@ export default function App() {
   const handleOnboardingComplete = async (p) => {
     localStorage.setItem("unmute_mkt_profile", JSON.stringify(p));
     localStorage.setItem("unmute_mkt_onboarded", "true");
-    if (user) await saveProfile(user.id, p);
-    window.location.reload();
+    // First touch (UTMs, click ids) is saved once, so each customer can be traced to a channel
+    if (user) await saveProfile(user.id, { ...p, firstTouch: window.unmuteFirstTouch?.() || null });
+    trackThen("onboarding_complete", {}, () => window.location.reload());
   };
 
   // Edit profile: saves locally straight away, then to the account. Returns
@@ -2426,6 +2442,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
       const raw = await callClaudeWithFiles(buildPrepPrompt(profile, prepTopic, prepAttendees, prepGoal, prepConcerns, prepData, prepFiles.map(f => f.name)), prepFiles);
       cards = safeParse(raw).map(c => c.type === "Industry Pulse" ? { ...c, pulseState: "loading" } : c);
       store(cards);
+      track("brief_built", { files_attached: prepFiles.length });
       if (run === prepRunRef.current) { setPrepPoints(cards); if (prepGoal) setSessionGoal(prepGoal); setPrepLoading(false); }
     } catch (e) {
       building(false);
@@ -2788,6 +2805,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const startListening = useCallback(async () => {
     shouldListenRef.current = true;
     setIsListening(true); setLiveStatus("listening"); setLiveError("");
+    track("live_started");
 
     let usingDeepgram = false;
     if (micTranscriptionSupported()) {

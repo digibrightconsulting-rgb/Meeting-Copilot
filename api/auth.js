@@ -1,5 +1,14 @@
  import { verifyUser } from "./_verify.js";
 
+const TOUCH_KEYS = ["utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "gclid", "fbclid", "rdt_cid", "referrer", "landing_page", "at"];
+// Keeps only the known attribution fields, as short strings
+export function cleanFirstTouch(t) {
+  if (!t || typeof t !== "object" || Array.isArray(t)) return null;
+  const out = {};
+  for (const k of TOUCH_KEYS) if (typeof t[k] === "string" && t[k]) out[k] = t[k].slice(0, 150);
+  return Object.keys(out).length ? out : null;
+}
+
 export default async function handler(req, res) {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -73,6 +82,15 @@ export default async function handler(req, res) {
         const detail = await response.text().catch(() => "");
         console.error("Profile save failed:", response.status, detail);
         return res.status(502).json({ error: "Couldn't save your profile." });
+      }
+      // First touch is written once (only while still empty) and never overwritten
+      const touch = cleanFirstTouch(profile.firstTouch);
+      if (touch) {
+        await fetch(`${SUPABASE_URL}/rest/v1/profiles?id=eq.${encodeURIComponent(userId)}&first_touch=is.null`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", apikey: SUPABASE_SERVICE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_KEY}`, Prefer: "return=minimal" },
+          body: JSON.stringify({ first_touch: touch }),
+        }).catch(e => console.error("First touch save failed:", e.message));
       }
       return res.status(200).json({ success: true });
     }
