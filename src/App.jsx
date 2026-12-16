@@ -799,7 +799,7 @@ function AIImportModal({ kind, prompt, onImport, onClose }) {
       try { data = safeParse(await callClaudeLong(restructurePrompt(kind, pasted))); }
       catch { setError("We couldn't read that. Make sure you copied the whole reply, including the code block."); setBusy(false); return; }
     }
-    try { await onImport(data); track("ai_import_done", { kind }); onClose(); }
+    try { await onImport(data, { truncated: !!data?.truncated }); track("ai_import_done", { kind, truncated: !!data?.truncated }); onClose(); }
     catch (e) { setError(e.message || "Something went wrong. Please try again."); }
     setBusy(false);
   };
@@ -1148,9 +1148,11 @@ function ProfileEditor({ profile: initial, onSave, onCancel, onRedoOnboarding })
   const [message, setMessage] = useState(null);
   const [showLinkedin, setShowLinkedin] = useState(!!initial.linkedinText);
   const [showAIImport, setShowAIImport] = useState(false);
-  const importProfile = (data) => {
+  const importProfile = (data, { truncated } = {}) => {
     setP(applyProfileImport(p, data, PLATFORMS.map(x => x.label)));
-    setMessage({ text: "Imported from your AI. Check everything below, then click Save changes.", ok: true });
+    setMessage(truncated
+      ? { text: "Your AI's reply was cut off, so we imported what was there. Check everything below; when you click Save changes, Unmute fills in anything missing." }
+      : { text: "Imported from your AI. Check everything below, then click Save changes.", ok: true });
   };
   const set = (k, v) => setP(x => ({ ...x, [k]: v }));
   const setBrainPart = (k, v) => setP(x => ({ ...x, brain: { ...(x.brain || {}), [k]: v } }));
@@ -2609,13 +2611,14 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   };
   const deleteMeeting = (id) => { deleteMeetingFiles(id); persistMeetings(prev => prev.filter(m => m.id !== id)); if (id === activeMeetingId) setActiveMeetingId(null); };
 
-  const importMeeting = (data) => {
+  const importMeeting = (data, { truncated } = {}) => {
     const m = parseMeetingImport(data);
     setPrepTopic(m.topic); setPrepAttendees(m.attendees); setPrepGoal(m.goal);
     setPrepConcerns(m.concerns); setPrepData(m.data);
     if (m.date) setPrepDate(m.date);
     if (m.time) setPrepTime(m.time);
-    setShowMoreFields(true); setPrepError("");
+    setShowMoreFields(true);
+    setPrepError(truncated ? "Your AI's reply was cut off, so some details may be missing. Check the fields before building the brief." : "");
   };
   const aiImportModal = aiImport === "meeting" && (
     <AIImportModal kind="meeting" prompt={meetingPrompt({ topic: prepTopic, date: prepDate, time: prepTime, attendees: prepAttendees })} onImport={importMeeting} onClose={() => setAiImport(null)} />
