@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { whoBlock, activeFocus, keytermsFor, hasBrain, brainIsStale, brainSourceHash, buildRoleInferencePrompt, buildBrainPrompt, brainProfileIds, normaliseFocus, mergeUserEdits, trackConceptEdit } from "./brain.js";
 import { ACCEPT, MAX_FILES, addAttachments, attachmentBlocks, formatSize, saveMeetingFiles, loadMeetingFiles, deleteMeetingFiles } from "./attachments.js";
+import { profilePrompt, meetingPrompt, extractJson, parseMeetingImport, applyProfileImport, restructurePrompt, PASTE_MAX_CHARS } from "./aiImport.js";
 import { meetingAudioSupported, micTranscriptionSupported, getMicStream, pickMeetingAudio, stopStream, streamIsLive, MeetingTranscriber, formatTranscript } from "./meetingAudio.js";
 
 // ── API ────────────────────────────────────────────────────────────────────
@@ -768,6 +769,66 @@ function UpgradeModal({ feature, onClose }) {
   );
 }
 
+// ── PASTE FROM YOUR AI ─────────────────────────────────────────────────────
+// Step 1: copy our prompt into your own AI (Claude, ChatGPT, Copilot). Step 2:
+// paste its reply back. `onImport` gets the parsed JSON and may throw.
+const AI_IMPORT_COPY = {
+  profile: { title: "Build your profile with your AI", sub: "If your AI assistant already knows your work (your emails, chats and projects), let it write your Unmute profile. You can review everything before saving.", cta: "Fill my profile" },
+  meeting: { title: "Prep this meeting with your AI", sub: "Your AI assistant can check your calendar, emails, chats and data, then hand Unmute the context. You can edit everything before building the brief.", cta: "Fill the meeting" },
+};
+function AIImportModal({ kind, prompt, onImport, onClose }) {
+  const [pasted, setPasted] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const copy = AI_IMPORT_COPY[kind];
+  useEffect(() => { track("ai_import_opened", { kind }); }, [kind]);
+  const copyPrompt = async () => {
+    try { await navigator.clipboard.writeText(prompt); }
+    catch { const t = document.getElementById("ai-import-prompt"); t?.select(); document.execCommand?.("copy"); }
+    setCopied(true); setTimeout(() => setCopied(false), 2500);
+    track("ai_import_prompt_copied", { kind });
+  };
+  const submit = async () => {
+    setError(""); setBusy(true);
+    let data = null;
+    try { data = extractJson(pasted); }
+    catch (e) {
+      if (!pasted.trim()) { setError(e.message); setBusy(false); return; }
+      // Not the exact format: let our model restructure what they pasted
+      try { data = safeParse(await callClaudeLong(restructurePrompt(kind, pasted))); }
+      catch { setError("We couldn't read that. Make sure you copied the whole reply, including the code block."); setBusy(false); return; }
+    }
+    try { await onImport(data); track("ai_import_done", { kind }); onClose(); }
+    catch (e) { setError(e.message || "Something went wrong. Please try again."); }
+    setBusy(false);
+  };
+  const stepNum = (n) => <span style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: 22, height: 22, borderRadius: "50%", background: "#6D28D9", color: "white", fontSize: 12, fontWeight: 700, marginRight: 8, flexShrink: 0 }}>{n}</span>;
+  return (
+    <div role="dialog" aria-modal="true" aria-label={copy.title} onClick={busy ? undefined : onClose} style={{ position: "fixed", inset: 0, background: "rgba(30,16,51,0.55)", display: "flex", alignItems: "center", justifyContent: "center", padding: 16, zIndex: 300 }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: "white", borderRadius: 18, padding: "24px 24px 20px", maxWidth: 560, width: "100%", maxHeight: "92vh", overflowY: "auto", textAlign: "left", fontFamily: "'Plus Jakarta Sans', sans-serif", boxShadow: "0 20px 60px rgba(59,7,100,0.35)" }}>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+          <h2 style={{ margin: "0 0 6px", fontFamily: "'Fraunces', Georgia, serif", fontSize: 21, color: "#3B0764", flex: 1 }}>✨ {copy.title}</h2>
+          <button onClick={onClose} disabled={busy} aria-label="Close" style={{ background: "none", border: "none", fontSize: 20, color: "#9B8FC0", cursor: "pointer", lineHeight: 1 }}>×</button>
+        </div>
+        <p style={{ margin: "0 0 18px", fontSize: 13, color: "#4A4466", lineHeight: 1.55 }}>{copy.sub}</p>
+
+        <div style={{ display: "flex", alignItems: "center", marginBottom: 8, fontSize: 14, fontWeight: 700, color: "#3B0764" }}>{stepNum(1)}Copy this prompt into Claude, ChatGPT or Copilot</div>
+        <textarea id="ai-import-prompt" readOnly value={prompt} rows={4} onFocus={e => e.target.select()} style={{ ...textInput, fontSize: 12, fontFamily: "monospace", color: "#4A4466", background: "#FAFAFF", resize: "vertical", marginBottom: 8 }} />
+        <button onClick={copyPrompt} style={{ background: copied ? "#ECFDF5" : "#EDE9FE", border: `1px solid ${copied ? "#6EE7B7" : "#C4B5FD"}`, color: copied ? "#047857" : "#5B21B6", borderRadius: 10, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", marginBottom: 20 }}>{copied ? "✓ Copied" : "📋 Copy prompt"}</button>
+
+        <div style={{ display: "flex", alignItems: "center", marginBottom: 8, fontSize: 14, fontWeight: 700, color: "#3B0764" }}>{stepNum(2)}Paste its reply here</div>
+        <textarea value={pasted} onChange={e => setPasted(e.target.value.slice(0, PASTE_MAX_CHARS))} rows={7} placeholder="Paste the whole reply, including the code block." disabled={busy} style={{ ...textInput, fontSize: 12.5, fontFamily: "monospace", resize: "vertical", marginBottom: 10 }} />
+        {error && <div style={{ background: "#fef2f2", border: "1px solid #fca5a5", borderRadius: 8, padding: "9px 12px", marginBottom: 10, color: "#dc2626", fontSize: 12.5 }}>⚠ {error}</div>}
+        <p style={{ margin: "0 0 14px", fontSize: 11.5, color: "#7C6BA8", lineHeight: 1.5 }}>🔒 Only paste what you'd put in your own meeting notes. If your company has rules about sharing work data with outside tools, check them first.</p>
+        <button onClick={submit} disabled={busy || !pasted.trim()} style={{ width: "100%", background: pasted.trim() ? "#6D28D9" : "#C4B5FD", border: "none", color: "white", borderRadius: 10, padding: "12px", fontSize: 14, fontWeight: 700, cursor: busy || !pasted.trim() ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
+          {busy ? <><Spin color="white" /> Reading the reply…</> : `${copy.cta} →`}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 // Isolated skill input so typing doesn't re-render the whole onboarding tree
 function SkillAdder({ onAdd, placeholder = "Add your own skill…" }) {
   const [val, setVal] = useState("");
@@ -1086,6 +1147,11 @@ function ProfileEditor({ profile: initial, onSave, onCancel, onRedoOnboarding })
   const [brainError, setBrainError] = useState("");
   const [message, setMessage] = useState(null);
   const [showLinkedin, setShowLinkedin] = useState(!!initial.linkedinText);
+  const [showAIImport, setShowAIImport] = useState(false);
+  const importProfile = (data) => {
+    setP(applyProfileImport(p, data, PLATFORMS.map(x => x.label)));
+    setMessage({ text: "Imported from your AI. Check everything below, then click Save changes.", ok: true });
+  };
   const set = (k, v) => setP(x => ({ ...x, [k]: v }));
   const setBrainPart = (k, v) => setP(x => ({ ...x, brain: { ...(x.brain || {}), [k]: v } }));
   const valid = p.name.trim() && p.role.trim();
@@ -1157,7 +1223,13 @@ function ProfileEditor({ profile: initial, onSave, onCancel, onRedoOnboarding })
         </div>
       </div>
       <div style={{ maxWidth: 820, margin: "0 auto", padding: "24px 20px 60px" }}>
-        {message && <div style={{ background: "#FFFBEB", border: "1px solid #FCD34D", color: "#92400E", borderRadius: 10, padding: "10px 14px", fontSize: 13, marginBottom: 16 }}>{message.text}</div>}
+        {message && <div style={{ background: message.ok ? "#ECFDF5" : "#FFFBEB", border: `1px solid ${message.ok ? "#6EE7B7" : "#FCD34D"}`, color: message.ok ? "#047857" : "#92400E", borderRadius: 10, padding: "10px 14px", fontSize: 13, marginBottom: 16 }}>{message.text}</div>}
+        {showAIImport && <AIImportModal kind="profile" prompt={profilePrompt()} onImport={importProfile} onClose={() => setShowAIImport(false)} />}
+        <button type="button" onClick={() => setShowAIImport(true)} disabled={!!busy} style={{ display: "flex", alignItems: "center", gap: 12, width: "100%", background: "white", border: "1px dashed #C4B5FD", color: "#5B21B6", borderRadius: 16, padding: "14px 18px", fontSize: 14, fontWeight: 700, marginBottom: 16, textAlign: "left", cursor: "pointer" }}>
+          <span style={{ fontSize: 20 }}>✨</span>
+          <span style={{ flex: 1 }}>Update from your AI<span style={{ display: "block", fontWeight: 400, color: "#7C6BA8", fontSize: 12.5, marginTop: 2 }}>Let Claude, ChatGPT or Copilot fill this in from what it knows about your work.</span></span>
+          <span>→</span>
+        </button>
 
         {!p.brain?.profiles && (
           <div style={{ background: "linear-gradient(135deg, #3B0764, #6D28D9)", color: "white", borderRadius: 16, padding: "20px 22px", marginBottom: 16, display: "flex", gap: 16, alignItems: "center" }}>
@@ -1450,6 +1522,14 @@ function Onboarding({ onComplete, initialName = "" }) {
   const [brainState, setBrainState] = useState({ loading: false, error: "" });
   const [suggested, setSuggested] = useState([]);
   const [showLinkedin, setShowLinkedin] = useState(false);
+  const [showAIImport, setShowAIImport] = useState(false);
+  // Profile written by the user's own AI: skip the questions, go to the review
+  const importProfile = (data) => {
+    const next = applyProfileImport(profile, data, PLATFORMS.map(x => x.label));
+    if (!next.company) throw new Error("The reply needs your company name.");
+    setProfile(next);
+    setStep(8);
+  };
 
   const runCompanyLookup = async () => {
     const key = `${profile.company}|${profile.companyWebsite}`;
@@ -1577,6 +1657,12 @@ function Onboarding({ onComplete, initialName = "" }) {
             <Progress />
             <H2>Tell us about yourself</H2>
             <Sub>Unmute uses this to understand your company and your world, so every suggestion fits.</Sub>
+            <button type="button" onClick={() => setShowAIImport(true)} style={{ display: "flex", alignItems: "center", gap: 10, width: "100%", background: "#FAF5FF", border: "1px dashed #C4B5FD", color: "#5B21B6", borderRadius: 12, padding: "12px 14px", fontSize: 13.5, fontWeight: 600, marginBottom: 18, textAlign: "left", cursor: "pointer" }}>
+              <span style={{ fontSize: 18 }}>✨</span>
+              <span style={{ flex: 1 }}>Use Claude, ChatGPT or Copilot at work?<span style={{ display: "block", fontWeight: 400, color: "#7C6BA8", fontSize: 12, marginTop: 2 }}>Let it write your profile from what it already knows. Takes a minute.</span></span>
+              <span>→</span>
+            </button>
+            {showAIImport && <AIImportModal kind="profile" prompt={profilePrompt()} onImport={importProfile} onClose={() => setShowAIImport(false)} />}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14, marginBottom: 14 }}>
               <div><label style={fieldLabel}>Your name *</label><input value={profile.name} onChange={e => update("name", e.target.value)} placeholder="e.g. Sarah Cohen" style={textInput} /></div>
               <div><label style={fieldLabel}>Job title *</label><input value={profile.role} onChange={e => update("role", e.target.value)} placeholder="e.g. Social Media Manager" style={textInput} /></div>
@@ -2363,6 +2449,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   const [showMoreFields, setShowMoreFields] = useState(false);
   const [prepFiles, setPrepFiles] = useState([]); // attached reports/data for the brief
   const filesForRef = useRef(null); // which meeting the attachments being loaded belong to
+  const [aiImport, setAiImport] = useState(null); // "meeting" while the paste-from-your-AI dialog is open
   const [showUpgrade, setShowUpgrade] = useState(null); // name of the Pro feature someone tried to open
   const isPro = ["pro", "teams"].includes(baseProfile.plan);
   const openBoardroom = () => (isPro ? setBoardroomMode(true) : setShowUpgrade("Boardroom"));
@@ -2522,6 +2609,24 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
   };
   const deleteMeeting = (id) => { deleteMeetingFiles(id); persistMeetings(prev => prev.filter(m => m.id !== id)); if (id === activeMeetingId) setActiveMeetingId(null); };
 
+  const importMeeting = (data) => {
+    const m = parseMeetingImport(data);
+    setPrepTopic(m.topic); setPrepAttendees(m.attendees); setPrepGoal(m.goal);
+    setPrepConcerns(m.concerns); setPrepData(m.data);
+    if (m.date) setPrepDate(m.date);
+    if (m.time) setPrepTime(m.time);
+    setShowMoreFields(true); setPrepError("");
+  };
+  const aiImportModal = aiImport === "meeting" && (
+    <AIImportModal kind="meeting" prompt={meetingPrompt({ topic: prepTopic, date: prepDate, time: prepTime, attendees: prepAttendees })} onImport={importMeeting} onClose={() => setAiImport(null)} />
+  );
+  const aiImportButton = (
+    <button onClick={() => setAiImport("meeting")} style={{ display: "flex", alignItems: "center", gap: 8, width: "100%", background: "#FAF5FF", border: "1px dashed #C4B5FD", color: "#5B21B6", borderRadius: 10, padding: "10px 12px", fontSize: 12.5, fontWeight: 600, marginBottom: 16, textAlign: "left", cursor: "pointer" }}>
+      <span style={{ fontSize: 16 }}>✨</span>
+      <span style={{ flex: 1 }}>Prep it with your AI<span style={{ display: "block", fontWeight: 400, color: "#7C6BA8", fontSize: 11.5, marginTop: 1 }}>Let Claude, ChatGPT or Copilot pull in your emails, chats and data</span></span>
+      <span>→</span>
+    </button>
+  );
   const buildBriefFromHub = () => { const id = saveMeeting(); if (id) { setMode("prep"); generatePrep(id); } };
   const openMeeting = (m, target = "prep") => { loadMeeting(m); setMode(target); };
   const goHub = () => { setMode("hub"); resetPrepForm(); };
@@ -2995,6 +3100,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
           button{cursor:pointer}
         `}</style>
         {showUpgrade && <UpgradeModal feature={showUpgrade} onClose={() => setShowUpgrade(null)} />}
+        {aiImportModal}
 
         {/* Slim bar */}
         <div style={{ background: "#3B0764", padding: "14px 18px", display: "flex", alignItems: "center", gap: 10 }}>
@@ -3036,6 +3142,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
                   <button onClick={resetPrepForm} style={{ ...smallBtn, background: "white", color: "#6D28D9", border: "1px solid #DDD6FE" }}>+ New meeting</button>
                 </div>
               )}
+              {aiImportButton}
               <ProfilePicker profile={baseProfile} value={specialtyId} onChange={setSpecialtyId} />
               <Field label="Meeting topic *" value={prepTopic} onChange={setPrepTopic} placeholder="e.g. Q3 paid media budget review" />
               <DateTimeFields date={prepDate} time={prepTime} onDate={setPrepDate} onTime={setPrepTime} />
@@ -3190,6 +3297,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
       </div>
       {showGuide && <SetupGuideModal onClose={() => setShowGuide(false)} />}
       {showUpgrade && <UpgradeModal feature={showUpgrade} onClose={() => setShowUpgrade(null)} />}
+      {aiImportModal}
 
       {/* PREP MODE */}
       {mode === "prep" && (
@@ -3226,6 +3334,7 @@ function MeetingApp({ baseProfile, user, onEditProfile, onProfileChange }) {
                 Wear different hats? <button onClick={onEditProfile} style={{ background: "none", border: "none", padding: 0, color: "#6D28D9", textDecoration: "underline", cursor: "pointer", fontSize: 11.5 }}>Add specialist profiles</button> to tailor briefs to the meeting.
               </p>
             )}
+            {aiImportButton}
             <Field label="Meeting Topic *" value={prepTopic} onChange={setPrepTopic} placeholder="e.g. Q3 Paid Media Budget Review" />
             <DateTimeFields date={prepDate} time={prepTime} onDate={setPrepDate} onTime={setPrepTime} />
             <Field label="Attendees & Their Roles" value={prepAttendees} onChange={setPrepAttendees} placeholder="e.g. CMO (Sarah), CFO (James), Head of Performance (Tom)" multiline rows={2} />
