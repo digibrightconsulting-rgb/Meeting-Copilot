@@ -22,9 +22,9 @@ const SAFETY = `Keep it to what I'd be comfortable writing in my own meeting not
 export function profilePrompt() {
   return `I use an AI meeting assistant called Unmute. It needs a profile of me so its meeting briefs and live suggestions fit my actual job. Using what you know about my work (my role, projects, the tools I use, the people I meet with), fill in the JSON below.
 
-Be specific to my company and role, not generic. If you don't know something, leave it empty rather than guessing. ${SAFETY}
+Be specific to my company and role, not generic. Keep it short: no text field over 40 words, list items under 12 words. If you don't know something, leave it empty rather than guessing. ${SAFETY}
 
-Reply with ONLY the JSON in a code block, nothing else:
+Reply with ONLY the complete JSON in a code block, nothing else, and make sure it ends with the closing brace:
 
 \`\`\`json
 {
@@ -102,21 +102,43 @@ Reply with ONLY the JSON in a code block, nothing else:
 }
 
 // ── Parsing ───────────────────────────────────────────────────────────────
+// Closes a reply that was cut off part-way (long replies, or an incomplete
+// copy): finishes the open string, drops a dangling key, closes brackets.
+export function repairTruncated(body) {
+  const stack = []; let inStr = false, esc = false;
+  for (const ch of body) {
+    if (inStr) { if (esc) esc = false; else if (ch === "\\") esc = true; else if (ch === '"') inStr = false; continue; }
+    if (ch === '"') inStr = true;
+    else if (ch === "{" || ch === "[") stack.push(ch);
+    else if (ch === "}" || ch === "]") stack.pop();
+  }
+  let t = body.replace(/\\$/, "");
+  if (inStr) t += '"';
+  t = t.replace(/\s+$/, "").replace(/,$/, "");
+  if (/:\s*$/.test(t)) t += '""';                                   // key with no value yet
+  else if (stack[stack.length - 1] === "{") t = t.replace(/([{,])\s*"[^"]*"$/, (m, p) => (p === "{" ? "{" : "")); // a key cut off before its colon
+  return t + stack.reverse().map(c => (c === "{" ? "}" : "]")).join("");
+}
+
 export function extractJson(text) {
   if (!text || !String(text).trim()) throw new Error("Paste the reply from your AI first.");
   let t = String(text).slice(0, PASTE_MAX_CHARS)
     .replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'");
-  const fenced = t.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const fenced = t.match(/```(?:json)?\s*([\s\S]*?)(?:```|$)/i);
   if (fenced) t = fenced[1];
-  const start = t.indexOf("{"), end = t.lastIndexOf("}");
-  if (start === -1 || end <= start) throw new Error("That doesn't look like the reply we asked for.");
-  const body = t.slice(start, end + 1);
-  try { return JSON.parse(body); }
-  catch {
-    // Common slips: trailing commas
-    try { return JSON.parse(body.replace(/,\s*([}\]])/g, "$1")); }
-    catch { throw new Error("That doesn't look like the reply we asked for."); }
+  const start = t.indexOf("{");
+  if (start === -1) throw new Error("That doesn't look like the reply we asked for.");
+  const body = t.slice(start).trim();
+  const noTrailingCommas = (x) => x.replace(/,\s*([}\]])/g, "$1");
+  const end = body.lastIndexOf("}");
+  for (const candidate of [body.slice(0, end + 1), noTrailingCommas(body.slice(0, end + 1))]) {
+    try { if (end > 0) return JSON.parse(candidate); } catch { /* try the next */ }
   }
+  try {
+    const data = JSON.parse(noTrailingCommas(repairTruncated(body)));
+    if (data && typeof data === "object") { Object.defineProperty(data, "truncated", { value: true }); return data; }
+  } catch { /* fall through */ }
+  throw new Error("That doesn't look like the reply we asked for.");
 }
 
 const isoDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(str(v, 10)) ? str(v, 10) : "");
